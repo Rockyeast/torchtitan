@@ -26,7 +26,9 @@ from torchtitan.models.base.module import Module
 class _PermuteRows(torch.autograd.Function):
     """Reorder rows, ``out[i] = x[perm[i]]``, where ``perm`` lists every row once.
 
-    Forward and backward are both gathers.
+    Forward and backward are both gathers. With reverse=True, use
+    the inverse in forward and the original permutation in backward.
+    Dispatch and combine then save the same index storage.
 
     Example, 3 rows:
         perm     = [2, 0, 1]                        out row 0 takes x row 2, and so on
@@ -43,15 +45,17 @@ class _PermuteRows(torch.autograd.Function):
 
     @staticmethod
     def forward(  # pyrefly: ignore[bad-override]
-        ctx, x_RD: torch.Tensor, perm_R: torch.Tensor
+        ctx, x_RD: torch.Tensor, perm_R: torch.Tensor, reverse: bool
     ) -> torch.Tensor:
         ctx.save_for_backward(perm_R)
-        return x_RD[perm_R]
+        ctx.reverse = reverse
+        return x_RD[_inverse_permutation(perm_R) if reverse else perm_R]
 
     @staticmethod
     def backward(ctx, grad_RD: torch.Tensor):  # pyrefly: ignore[bad-override]
         (perm_R,) = ctx.saved_tensors
-        return grad_RD[_inverse_permutation(perm_R)], None
+        indices_R = perm_R if ctx.reverse else _inverse_permutation(perm_R)
+        return grad_RD[indices_R], None, None
 
 
 def _inverse_permutation(perm_R: torch.Tensor) -> torch.Tensor:
@@ -75,7 +79,7 @@ def _weighted_gather_sum(
     output_dtype: torch.dtype,
 ) -> torch.Tensor:
     """Restore router order and round once after summing each token's routes."""
-    rows_TKD = _PermuteRows.apply(routed_output_ND, row_of_route_N).unflatten(
+    rows_TKD = _PermuteRows.apply(routed_output_ND, row_of_route_N, False).unflatten(
         0, topk_scores_TK.shape
     )
     # Promote the product without saving a float32 copy of the rows for backward.
@@ -592,7 +596,7 @@ class AllToAllTokenDispatcher(BaseEPTokenDispatcher):
 
         num_global_tokens_per_local_expert_e = t_mat.sum(0)
         return (
-            _PermuteRows.apply(routed_input_RD, permuted_indices),
+            _PermuteRows.apply(routed_input_RD, permuted_indices, False),
             permuted_indices,
             num_global_tokens_per_local_expert_e,
         )
@@ -605,9 +609,7 @@ class AllToAllTokenDispatcher(BaseEPTokenDispatcher):
         # scatter out[permuted_indices] = y, and faster (see _PermuteRows).
         # input_shape is unused because the gather keeps every row; TorchAO's padded
         # override of this method needs it.
-        return _PermuteRows.apply(
-            routed_output_RD, _inverse_permutation(permuted_indices)
-        )
+        return _PermuteRows.apply(routed_output_RD, permuted_indices, True)
 
     # pyrefly: ignore [bad-override]
     def combine(
