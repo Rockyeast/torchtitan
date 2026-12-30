@@ -581,19 +581,14 @@ class AllToAllTokenDispatcher(BaseEPTokenDispatcher):
         segment_lens = t_mat.t().reshape(-1)
         input_starts = input_starts.t().reshape(-1)
 
-        # For each output position, find its input position:
-        #   output[p] = input[input_starts[seg] + (p - output_starts[seg])]
-        seg_ids = torch.arange(segment_lens.shape[0], device=device).repeat_interleave(
+        # Rows in one segment all move by the same offset. Expand the
+        # offset once instead of looking up both starts for every row.
+        output_starts = segment_lens.cumsum(0) - segment_lens
+        offsets_R = (input_starts - output_starts).repeat_interleave(
             segment_lens, output_size=total
         )
-        output_starts = segment_lens.cumsum(0) - segment_lens
-        # seg_ids.shape[0] == segment_lens.sum(), but reuses the unbacked symint
-        # already created by repeat_interleave above.
-        permuted_indices = (
-            input_starts[seg_ids]
-            + torch.arange(seg_ids.shape[0], device=device)
-            - output_starts[seg_ids]
-        )
+        # Reuse repeat_interleave's unbacked size for the positions.
+        permuted_indices = offsets_R + torch.arange(offsets_R.shape[0], device=device)
 
         num_global_tokens_per_local_expert_e = t_mat.sum(0)
         return (
