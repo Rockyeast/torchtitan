@@ -650,13 +650,16 @@ class MicrobatchWiseLoadBalanceLoss(AuxLoss):
                 routing_map_TE,
                 padding_mask_T,
             )
-            counts_E = self._reduce_token_partials(local_counts_E)
+            # The two statistics share the same token shards. Pack them only
+            # when there is a collective, keeping the routing counts out of
+            # autograd even though the score sums carry a gradient.
+            if spmd_mesh_size("cp") > 1 or spmd_mesh_size("tp") > 1:
+                stats_2E = torch.stack((local_counts_E, local_prob_sums_E))
+                counts_E, p_E = self._reduce_token_partials(stats_2E).unbind()
+                counts_E = counts_E.detach()
+            else:
+                counts_E, p_E = local_counts_E, local_prob_sums_E
             f_E = F.normalize(counts_E, p=1, dim=0) * E
-
-            # Eq. 19: p_i = (1/T) sum_t s'_t,i, the per-token L1-normalized
-            # scores.  F.normalize's eps clamp only guards an all-zero score
-            # row: the scores are non-negative, so the norm is a plain sum.
-            p_E = self._reduce_token_partials(local_prob_sums_E)
 
             # Eq. 17: L_bal = sum_i f_i * p_i
             loss = (f_E * p_E).sum()

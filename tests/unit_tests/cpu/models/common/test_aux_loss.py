@@ -22,6 +22,7 @@ import torch
 import torch.nn.functional as F
 import torch_remat as remat
 from spmd_types.checker import typecheck
+from torch.distributed.tensor.debug import CommDebugMode
 from torch.testing._internal.distributed._tensor.common_dtensor import (
     DTensorTestBase,
     with_comms,
@@ -607,12 +608,18 @@ class TestLoadBalanceLossSpmdTypes(DTensorTestBase):
             )
             local_scores.requires_grad_(True)
             carrier_TK = local_scores.gather(dim=-1, index=local_ids_TK)
-            out_TK = loss(
-                local_scores,
-                local_map,
-                carrier=carrier_TK,
-                denominator=denominator,
-            )
+            # CommDebugMode's gradient hooks are not SPMD-typed.
+            counter = contextlib.nullcontext() if use_typecheck else CommDebugMode()
+            with counter as communication:
+                out_TK = loss(
+                    local_scores,
+                    local_map,
+                    carrier=carrier_TK,
+                    denominator=denominator,
+                )
+            if communication is not None:
+                # One reduction per token-sharding axis (CP and TP), none over DP.
+                self.assertEqual(communication.get_total_counts(), 2)
 
             with spmd.no_typecheck():
                 torch.testing.assert_close(out_TK, carrier_TK, rtol=0, atol=0)
