@@ -490,24 +490,18 @@ class QuantileBalancer(Module):
             bin_width = (
                 expert_bias_E.max() - expert_bias_E.min() + 2.0
             ) / self.num_bins
-            required_bias_TE = cutoff_T1 - scores_TE
             bin_indices_TE = torch.floor(
-                (required_bias_TE - lower_bound) / bin_width
+                (cutoff_T1 - scores_TE - lower_bound) / bin_width
             ).to(torch.int64)
             bin_indices_ET = bin_indices_TE.clamp_(0, self.num_bins - 1).transpose(0, 1)
-            histogram_updates_ET = torch.ones_like(
-                bin_indices_ET,
-                dtype=self.required_bias_histogram_EB.dtype,
-            )
-            if padding_mask_T is not None:
-                histogram_updates_ET = histogram_updates_ET * (
-                    ~padding_mask_T
-                ).unsqueeze(0)
-            self.required_bias_histogram_EB.scatter_add_(
-                1,
-                bin_indices_ET,
-                histogram_updates_ET,
-            )
+            # Every expert gets the same contribution from a given token.
+            histogram_EB = self.required_bias_histogram_EB
+            updates_ET = (
+                histogram_EB.new_ones(())
+                if padding_mask_T is None
+                else (~padding_mask_T).to(histogram_EB.dtype)
+            ).expand_as(bin_indices_ET)
+            histogram_EB.scatter_add_(1, bin_indices_ET, updates_ET)
 
     def estimate_expert_bias(
         self,
