@@ -82,6 +82,11 @@ class IntraGeneratorRouter(Configurable):
         self._reservations[request_id] = handle.dp_rank
         return handle.dp_rank
 
+    def release_sessions(self, session_ids: list[str]) -> None:
+        """Forget ended sessions' DP pins without changing outstanding loads."""
+        for session_id in session_ids:
+            self._strategy.release_session(session_id)
+
     def release(self, request_id: str) -> None:
         """Free the load unit ``reserve`` placed for ``request_id``."""
 

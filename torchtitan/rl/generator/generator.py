@@ -497,8 +497,7 @@ class Generator(Configurable):
         self._engine_loop.release_groups(group_ids)
 
     async def release_sessions(self, session_ids: list[str]) -> None:
-        """Release the held KV of sessions whose rollout ended (rank 0; a no-op unless the
-        engine holds session KV).
+        """Forget ended sessions' DP pins and release any held KV on rank 0.
 
         Args:
             session_ids: Routing session ids with no more generation calls.

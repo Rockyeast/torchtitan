@@ -226,9 +226,11 @@ class EngineLoop:
             self._queue.put(SessionReleaseMessage(group_ids=group_ids))
 
     def release_sessions(self, session_ids: list[str]) -> None:
-        """RANK 0: release the held KV of sessions whose rollout ended (a no-op unless the
-        engine holds session KV)."""
-        if self._holds_session_kv and self._rank == 0:
+        """RANK 0: forget ended sessions' DP pins and release any held KV."""
+        if self._rank != 0:
+            return
+        self._request_dispatcher.rank0_release_sessions(session_ids)
+        if self._holds_session_kv:
             self._queue.put(SessionReleaseMessage(session_ids=session_ids))
 
     def log_engine_stats(self, step: int) -> None:

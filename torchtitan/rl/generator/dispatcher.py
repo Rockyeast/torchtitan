@@ -123,6 +123,16 @@ class RequestDispatcher:
             if self._rank == 0 and self._dp_degree > 1
             else None
         )
+        # Producers run on the actor thread. Only the engine thread touches
+        # the router, before choosing a rank for the next batch.
+        self._rank0_released_sessions: collections.deque[
+            list[str]
+        ] = collections.deque()
+
+    def rank0_release_sessions(self, session_ids: list[str]) -> None:
+        """Defer DP pin cleanup until the next routing decision."""
+        if self._rank0_dp_router is not None:
+            self._rank0_released_sessions.append(session_ids.copy())
 
     def rank0_register_generation(
         self,
@@ -154,6 +164,12 @@ class RequestDispatcher:
         request and that reservation is released when the request's completion
         resolves.
         """
+        if self._rank0_dp_router is not None and self._rank0_released_sessions:
+            for _ in range(len(self._rank0_released_sessions)):
+                self._rank0_dp_router.release_sessions(
+                    self._rank0_released_sessions.popleft()
+                )
+
         requests_per_dp_rank: list[list[EngineRequest]] = [
             [] for _ in range(self._dp_degree)
         ]

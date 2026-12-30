@@ -528,6 +528,35 @@ def test_step_sticky_session_reuses_dp_rank(runner) -> None:
     }
 
 
+@pytest.mark.parametrize("holds_session_kv", [False, True])
+def test_ended_session_does_not_evict_a_live_dp_pin(runner, holds_session_kv):
+    engine = _FakeEngine()
+    engine.holds_session_kv = holds_session_kv
+    loop = _bare_loop(
+        event_loop=runner.get_loop(),
+        engine=engine,
+        dp_size=2,
+        dp_routing_strategy=StickySessionRoutingStrategy.Config(max_sessions=2),
+    )
+
+    def turn(request_id, session):
+        request = _request(request_id, routing_session_id=session)
+        decision = _decide(runner, loop, [], request)
+        loop._request_dispatcher.rank0_stamp_min_policy_version(
+            decision.requests_per_dp_rank
+        )
+        loop._request_dispatcher.process_finished_requests([_finished(request_id)], 0)
+        return decision.requests_per_dp_rank.index([request])
+
+    assert turn("r0", "long") == 0
+    assert turn("r1", "done") == 1
+    loop.release_sessions(["done"])
+    # With only two slots, a stale pin would evict "long". Its next
+    # turn would then take rank 1 instead of reusing rank 0's prefix.
+    assert turn("r2", "new") == 0
+    assert turn("r3", "long") == 0
+
+
 def test_step_pins_min_policy_version_per_group(runner) -> None:
     engine_loop = _bare_loop(event_loop=runner.get_loop())
     engine_loop.policy_version = 3
