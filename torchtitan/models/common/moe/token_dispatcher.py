@@ -562,7 +562,14 @@ class AllToAllTokenDispatcher(BaseEPTokenDispatcher):
 
         # With one expert per rank, the received rows are already expert-major.
         if e == 1:
-            return routed_input_RD, torch.arange(total, device=device), t_mat.sum(0)
+            permuted_indices = torch.arange(total, device=device)
+            if spmd.is_type_checking():
+                # The identity range has a rank-local length, just like the
+                # permutation derived from the received counts below.
+                spmd.mutate_type(
+                    permuted_indices, src=spmd.R, dst=spmd.get_local_type(t_mat)
+                )
+            return routed_input_RD, permuted_indices, t_mat.sum(0)
 
         # Where each (r, e) segment starts in the input (rank-major order)
         input_starts = (
