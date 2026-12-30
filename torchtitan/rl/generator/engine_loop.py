@@ -670,6 +670,7 @@ class EngineLoopQueue:
     def __init__(self, event_loop: asyncio.AbstractEventLoop) -> None:
         self._event_loop = event_loop
         self._queue: asyncio.Queue[EngineLoopMessage] = asyncio.Queue()
+        self._pending: list[EngineLoopMessage] = []
         self._closed_reason: str | None = None
         # Orders each put against `close`, so that no message can land behind the last one.
         self._lock = threading.Lock()
@@ -684,8 +685,19 @@ class EngineLoopQueue:
         with self._lock:
             if self._closed_reason is not None:
                 raise RuntimeError(self._closed_reason)
-            # asyncio.Queue is not thread-safe, so hand the put to the loop that owns it.
-            self._event_loop.call_soon_threadsafe(self._queue.put_nowait, message)
+            # One wakeup covers all arrivals while the engine is stepping.
+            # Schedule under the close lock so the terminal message stays last.
+            if not self._pending:
+                self._event_loop.call_soon_threadsafe(self._flush)
+            self._pending.append(message)
+
+    def _flush(self) -> None:
+        # Detach the batch before touching the loop-owned queue. A concurrent
+        # producer sees an empty list and schedules the next wakeup.
+        with self._lock:
+            pending, self._pending = self._pending, []
+        for message in pending:
+            self._queue.put_nowait(message)
 
     def close(self, last_message: EngineLoopMessage, reason: str) -> None:
         """Queue `last_message` behind every message already put; later puts raise `RuntimeError(reason)`.

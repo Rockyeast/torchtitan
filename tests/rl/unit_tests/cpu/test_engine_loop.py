@@ -436,14 +436,14 @@ def test_duplicate_request_id_is_fatal(runner) -> None:
 
 def test_step_drains_the_queue(runner) -> None:
     engine_loop = _bare_loop(event_loop=runner.get_loop())
-    request = _request()
     pending_engine_requests: list[EngineRequest] = []
-    decision = _decide(runner, engine_loop, pending_engine_requests, request)
-    # DP=1: a single DP rank holds the whole batch.
-    assert decision.action is LoopAction.STEP and decision.requests_per_dp_rank == [
-        [request]
-    ]
-    assert engine_loop._queue.empty() and pending_engine_requests == []
+    # Each burst needs a fresh wakeup after the preceding batch was drained.
+    for start in (0, 3):
+        requests = [_request(f"r{i}") for i in range(start, start + 3)]
+        decision = _decide(runner, engine_loop, pending_engine_requests, *requests)
+        assert decision.action is LoopAction.STEP
+        assert decision.requests_per_dp_rank == [requests]
+        assert engine_loop._queue.empty() and pending_engine_requests == []
     assert engine_loop._request_dispatcher._rank0_dp_router is None
 
 
