@@ -608,7 +608,11 @@ class TestLoadBalanceLossSpmdTypes(DTensorTestBase):
             )
             local_scores.requires_grad_(True)
             carrier_TK = local_scores.gather(dim=-1, index=local_ids_TK)
-            # CommDebugMode's gradient hooks are not SPMD-typed.
+            # CommDebugMode's gradient hooks are not SPMD-typed. Exercise
+            # checkpoint replay and count collectives in the untyped case.
+            if not use_typecheck:
+                loss.configure_remat_regions(["*"])
+                loss.forward = remat.checkpoint()(loss.forward)
             counter = contextlib.nullcontext() if use_typecheck else CommDebugMode()
             with counter as communication:
                 out_TK = loss(
@@ -617,15 +621,14 @@ class TestLoadBalanceLossSpmdTypes(DTensorTestBase):
                     carrier=carrier_TK,
                     denominator=denominator,
                 )
+                with spmd.no_typecheck():
+                    torch.testing.assert_close(out_TK, carrier_TK, rtol=0, atol=0)
+                    out_TK.sum().backward()
             if communication is not None:
-                # One reduction per token-sharding axis (CP and TP), none over DP.
+                # Once each over CP and TP, none over DP or during replay.
                 self.assertEqual(communication.get_total_counts(), 2)
 
             with spmd.no_typecheck():
-                torch.testing.assert_close(out_TK, carrier_TK, rtol=0, atol=0)
-                # Backward runs outside the checker in both modes.
-                out_TK.sum().backward()
-
                 dp_scores = global_scores_TE[dp_start : dp_start + t_dp]
                 dp_ids_TK = global_ids_TK[dp_start : dp_start + t_dp]
                 dp_map = _routing_map(dp_ids_TK, E)

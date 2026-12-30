@@ -655,7 +655,15 @@ class MicrobatchWiseLoadBalanceLoss(AuxLoss):
             # autograd even though the score sums carry a gradient.
             if spmd_mesh_size("cp") > 1 or spmd_mesh_size("tp") > 1:
                 stats_2E = torch.stack((local_counts_E, local_prob_sums_E))
-                counts_E, p_E = self._reduce_token_partials(stats_2E).unbind()
+                # The default remat policy can retain two values per expert
+                # instead of repeating the collective during backward.
+                reduced_2E = remat.region(
+                    self._reduce_token_partials,
+                    self.remat_region_name("balance_stats"),
+                    recompute=self.remat_should_recompute("balance_stats"),
+                )(stats_2E)
+                remat.recompute_needs_tensor(reduced_2E)
+                counts_E, p_E = reduced_2E.unbind()
                 counts_E = counts_E.detach()
             else:
                 counts_E, p_E = local_counts_E, local_prob_sums_E
