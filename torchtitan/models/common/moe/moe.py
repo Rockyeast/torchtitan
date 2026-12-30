@@ -426,7 +426,6 @@ class QuantileBalancedTopKRouter(TokenChoiceTopKRouter):
         scores_TE: torch.Tensor,
         expert_bias_E: torch.Tensor | None = None,
         padding_mask_T: torch.Tensor | None = None,
-        freeze_expert_bias: bool = False,
         **router_kwargs,
     ) -> torch.Tensor:
         if expert_bias_E is None:
@@ -438,9 +437,7 @@ class QuantileBalancedTopKRouter(TokenChoiceTopKRouter):
             dim=-1,
             sorted=True,
         )
-        # Only the bias update consumes this histogram. Keep the same top-k
-        # call when frozen so ties are resolved exactly as in training.
-        if self.training and not freeze_expert_bias and not remat.is_recomputing():
+        if self.training and not remat.is_recomputing():
             self.quantile_balancer.observe(
                 scores_TE,
                 topk_plus_one_scores[:, self.top_k :],
@@ -485,7 +482,7 @@ class QuantileBalancer(Module):
         padding_mask_T: torch.Tensor | None,
     ) -> None:
         """Accumulate required-bias histograms for one local micro-batch."""
-        if not self.training:
+        if not self.training or self.required_bias_histogram_EB is None:
             return
 
         with spmd.no_typecheck(), torch.no_grad():
@@ -544,6 +541,8 @@ class QuantileBalancer(Module):
         return torch.where(has_counts, next_expert_bias_E, expert_bias_E)
 
     def _init_self_buffers(self, *, buffer_device: torch.device | None = None) -> None:
+        if self.required_bias_histogram_EB is None:
+            return
         if buffer_device is None:
             buffer_device = self.required_bias_histogram_EB.device
         with torch.device(buffer_device):
@@ -824,6 +823,12 @@ class MoE(FeedForward):
         #       to work with gradient accumulation.
         self.load_balance_coeff = config.load_balance_coeff
         self.freeze_expert_bias = config.freeze_expert_bias
+        if self.freeze_expert_bias and isinstance(
+            self.router, QuantileBalancedTopKRouter
+        ):
+            # Only the optimizer hook consumes the histogram. Drop it before
+            # materializing the model, keeping the same top-(k+1) tie breaking.
+            self.router.quantile_balancer.required_bias_histogram_EB = None
         if self.load_balance_coeff is not None:
             assert self.load_balance_coeff > 0.0
             self.register_buffer(

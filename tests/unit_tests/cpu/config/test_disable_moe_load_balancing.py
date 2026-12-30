@@ -100,7 +100,10 @@ def test_expert_bias_and_params_after_one_step(
     if family == "kimi_k3":
         # Check before the optimizer consumes and resets the histogram.
         histogram = moe.router.quantile_balancer.required_bias_histogram_EB
-        assert histogram.sum().item() == (0 if disable else 64 * moe.num_experts)
+        if disable:
+            assert histogram is None
+        else:
+            assert histogram.sum().item() == 64 * moe.num_experts
     optimizers.step()
 
     if moe.expert_bias_E is None:
