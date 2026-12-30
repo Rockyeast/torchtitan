@@ -426,6 +426,7 @@ class QuantileBalancedTopKRouter(TokenChoiceTopKRouter):
         scores_TE: torch.Tensor,
         expert_bias_E: torch.Tensor | None = None,
         padding_mask_T: torch.Tensor | None = None,
+        freeze_expert_bias: bool = False,
         **router_kwargs,
     ) -> torch.Tensor:
         if expert_bias_E is None:
@@ -437,7 +438,9 @@ class QuantileBalancedTopKRouter(TokenChoiceTopKRouter):
             dim=-1,
             sorted=True,
         )
-        if self.training and not remat.is_recomputing():
+        # Only the bias update consumes this histogram. Keep the same top-k
+        # call when frozen so ties are resolved exactly as in training.
+        if self.training and not freeze_expert_bias and not remat.is_recomputing():
             self.quantile_balancer.observe(
                 scores_TE,
                 topk_plus_one_scores[:, self.top_k :],

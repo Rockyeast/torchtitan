@@ -71,6 +71,7 @@ class KimiLatentMoE(MoE):
             routed_x_TD,
             self.expert_bias_E,
             padding_mask_T=routed_padding_mask_T,
+            freeze_expert_bias=self.freeze_expert_bias,
             **router_kwargs,
         )
 

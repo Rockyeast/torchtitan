@@ -97,6 +97,10 @@ def test_expert_bias_and_params_after_one_step(
     register_moe_quantile_balancing_hook(optimizers, [model_part], parallelism)
 
     moe(torch.randn(64, model.dim)).sum().backward()
+    if family == "kimi_k3":
+        # Check before the optimizer consumes and resets the histogram.
+        histogram = moe.router.quantile_balancer.required_bias_histogram_EB
+        assert histogram.sum().item() == (0 if disable else 64 * moe.num_experts)
     optimizers.step()
 
     if moe.expert_bias_E is None:
