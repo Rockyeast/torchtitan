@@ -186,7 +186,7 @@ class TestPermute(unittest.TestCase):
             x_RD, tokens_per_expert_group, ep_size=2
         )
         restored_RD = dispatcher._unpermute(
-            permuted_RD * 2, x_RD.shape, permuted_indices
+            permuted_RD * 2, x_RD.shape, permuted_indices, ep_size=2
         )
         (permuted_RD * grad_RD).sum().backward(retain_graph=True)
         grad_permute_RD = x_RD.grad.clone()
@@ -234,9 +234,19 @@ class TestPermute(unittest.TestCase):
 
     def test_single_expert(self):
         # 3 ranks, 1 expert per rank: no reordering needed
+        dispatcher = AllToAllTokenDispatcher(
+            AllToAllTokenDispatcher.Config(num_experts=3, top_k=1)
+        )
         tokens_per_expert_group = torch.tensor([3, 5, 2])
-        permuted_indices, num_tokens_per_expert = self._permute(
-            tokens_per_expert_group, experts_per_rank=1, num_ranks=3
+        x_RD = torch.randn(10, 4)
+        permuted_RD, permuted_indices, num_tokens_per_expert = dispatcher._permute(
+            x_RD, tokens_per_expert_group, ep_size=3
+        )
+        self.assertIs(permuted_RD, x_RD)
+        output_RD = permuted_RD * 2
+        self.assertIs(
+            dispatcher._unpermute(output_RD, x_RD.shape, permuted_indices, ep_size=3),
+            output_RD,
         )
 
         expected_indices = torch.arange(10)

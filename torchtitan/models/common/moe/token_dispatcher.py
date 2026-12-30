@@ -560,6 +560,10 @@ class AllToAllTokenDispatcher(BaseEPTokenDispatcher):
         # (EP, e) matrix of token counts per (rank, local_expert)
         t_mat = num_global_tokens_per_local_expert_E.view(ep_size, e)
 
+        # With one expert per rank, the received rows are already expert-major.
+        if e == 1:
+            return routed_input_RD, torch.arange(total, device=device), t_mat.sum(0)
+
         # Where each (r, e) segment starts in the input (rank-major order)
         input_starts = (
             num_global_tokens_per_local_expert_E.cumsum(0)
@@ -591,8 +595,10 @@ class AllToAllTokenDispatcher(BaseEPTokenDispatcher):
             num_global_tokens_per_local_expert_e,
         )
 
-    def _unpermute(self, routed_output_RD, input_shape, permuted_indices):
+    def _unpermute(self, routed_output_RD, input_shape, permuted_indices, ep_size: int):
         """Reverse expert-major reordering."""
+        if self.num_experts == ep_size:
+            return routed_output_RD.contiguous()
         # Undo _permute with a gather by the inverse permutation: the same rows as the
         # scatter out[permuted_indices] = y, and faster (see _PermuteRows).
         # input_shape is unused because the gather keeps every row; TorchAO's padded
@@ -662,7 +668,7 @@ class AllToAllTokenDispatcher(BaseEPTokenDispatcher):
             ep_group = spmd_mesh_group(MeshAxisName.EP)
             assert ep_group is not None
             routed_output_RD = self._unpermute(
-                routed_output_RD, input_shape, permuted_indices
+                routed_output_RD, input_shape, permuted_indices, ep_group.size()
             )
             routed_output_RD = self._combine_token_exchange(
                 routed_output_RD, ep_group, input_splits, output_splits
@@ -766,7 +772,7 @@ class TorchAOTokenDispatcher(AllToAllTokenDispatcher):
         # The unpermute reads the expert outputs with bare ops.
         remat.recompute_needs_tensor(routed_output_RD)
         routed_output_RD = self._unpermute(
-            routed_output_RD, metadata.input_shape, metadata.permuted_indices
+            routed_output_RD, metadata.input_shape, metadata.permuted_indices, ep_size=1
         )
 
         return LocalTokenDispatcher.combine(self, routed_output_RD, metadata, x_TD)
@@ -808,7 +814,7 @@ class TorchAOTokenDispatcher(AllToAllTokenDispatcher):
             num_global_tokens_per_local_expert_padded_e,
         )
 
-    def _unpermute(self, routed_output_RD, input_shape, permuted_indices):
+    def _unpermute(self, routed_output_RD, input_shape, permuted_indices, ep_size: int):
         # permute_and_pad appends a zero sentinel row that padding rows index;
         # scatter into it too, then strip it.
         num_rows, *feature_shape = input_shape
